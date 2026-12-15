@@ -312,7 +312,23 @@ m.installed_matches(m.TARGET, m.verified_sources(m.REFRESH_SOURCE, m.REFRESH_MAN
 m.verify_backend()
 print('PASS: helper refresh installed the reviewed set and preserved the previous one')
 PY
-if sudo /usr/bin/python3 "$PWD/scripts/install-preview-sftp-helper.py" --refresh; then
-  echo 'Repeated refresh unexpectedly succeeded' >&2; exit 1
-fi
-echo 'PASS: refresh replaced only the helpers and refused to run twice'
+# A refresh has to be repeatable on the same host. The second one rotates the
+# backup instead of refusing, and it needs no manual cleanup: the set that is
+# live now becomes the backup of this refresh, and the older generation goes
+# only after the new set is in place and has been verified.
+sudo /usr/bin/python3 "$PWD/scripts/install-preview-sftp-helper.py" --refresh
+sudo /usr/bin/python3 - "$PWD/scripts/install-preview-sftp-helper.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('ci_installer_refresh_twice', sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+reviewed = m.verified_sources(m.REFRESH_SOURCE, m.REFRESH_MANIFEST, m.ACTIVATION_FILES)
+m.installed_matches(m.TARGET, reviewed)
+m.installed_matches(m.REFRESH_BACKUP, reviewed)
+m.verify_backend()
+if (m.PARENT / '.xennic-preview-before-refresh-superseded').exists():
+    raise AssertionError('the older generation was not cleared')
+print('PASS: a repeated refresh rotated the backup and kept the reviewed set')
+PY
+after_state=$(sudo sha256sum /srv/xennic-preview/state/release-state.json /srv/xennic-preview/config/compose.yml | sha256sum)
+[[ "$before_state" == "$after_state" ]] || { echo 'Repeated refresh changed the preview data' >&2; exit 1; }
+echo 'PASS: refresh replaced only the helpers and can be run again'
