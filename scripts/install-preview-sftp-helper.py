@@ -279,17 +279,56 @@ def refresh():
     The staged set is checked against the same pinned digest the first
     installation uses, so what lands on the host is the reviewed source of
     this release and not a stale copy of it.
+
+    The refresh can be run again on a host where it ran before. The backup
+    keeps one generation: the set that is live now becomes the backup of
+    this refresh, and the backup of the refresh before it is removed only
+    after the new set is in place and has been verified. A refresh that was
+    interrupted before its swap leaves a staging directory behind; that
+    directory was never in service, so it is cleared and the refresh goes
+    on. A refresh that was interrupted after it moved the previous backup
+    aside leaves that older generation behind; it was already superseded,
+    so it is cleared as well. A host whose live helper directory is not in
+    place is refused: that host needs its helpers restored, not refreshed,
+    and the refusal names where the set it lost can be found.
     """
     for path in (Path('/root'), REFRESH_SOURCE, Path('/usr'), Path('/usr/local'), PARENT):
         check_dir(path)
     private_dir(REFRESH_SOURCE)
     if {p.name for p in REFRESH_SOURCE.iterdir()} != set(ACTIVATION_FILES):
         raise RuntimeError('unexpected refresh staging contents')
-    if os.path.lexists(NEW_DIR) or os.path.lexists(REFRESH_BACKUP):
-        raise RuntimeError(leftover_message(NEW_DIR, REFRESH_BACKUP, 'helper refresh'))
+    if not os.path.lexists(TARGET):
+        if os.path.lexists(REFRESH_BACKUP):
+            raise RuntimeError('the fixed preview helpers are not in place on this host: '
+                               '{} is missing. The set from before the last refresh is in '
+                               '{}; put it back and then refresh again.'
+                               .format(TARGET, REFRESH_BACKUP))
+        raise RuntimeError('the fixed preview helpers are not in place on this host: '
+                           '{} is missing. Restore the helpers from a reviewed release '
+                           'and then refresh again.'.format(TARGET))
     candidate = verified_sources(REFRESH_SOURCE, REFRESH_MANIFEST, ACTIVATION_FILES)
     locks = module(TARGET / 'preview-deploy-lock.py', 'installer_refresh_lock')
     with locks.acquire_lock(nonblocking=True):
+        if os.path.lexists(NEW_DIR):
+            # A refresh that was interrupted before its swap left this
+            # behind. It was never in service, so it is cleared.
+            shutil.rmtree(NEW_DIR)
+            sync_parent()
+            print('cleared a staging directory left by an interrupted refresh')
+        superseded = PARENT / '.xennic-preview-before-refresh-superseded'
+        if os.path.lexists(superseded):
+            # A refresh that was interrupted after it moved the previous
+            # backup aside left this behind. It holds a generation that was
+            # already superseded, so it is cleared.
+            shutil.rmtree(superseded)
+            sync_parent()
+            print('cleared a superseded helper generation left by an interrupted refresh')
+        if os.path.lexists(REFRESH_BACKUP):
+            # The backup of the refresh before this one. It is moved aside so
+            # that the swap can put the live set in its place, and it is
+            # removed only after the new set has been verified.
+            os.rename(REFRESH_BACKUP, superseded)
+            sync_parent()
         NEW_DIR.mkdir(mode=0o700)
         for name in ACTIVATION_FILES:
             for installed in EXECUTABLES.get(name, (name,)):
@@ -307,7 +346,15 @@ def refresh():
             if renamed_new: os.rename(TARGET, NEW_DIR)
             if renamed_old: os.rename(REFRESH_BACKUP, TARGET)
             sync_parent()
+            if os.path.lexists(superseded):
+                os.rename(superseded, REFRESH_BACKUP)
+                sync_parent()
             raise
+        if os.path.lexists(superseded):
+            # The new set is in place and has been verified, so the older
+            # generation is no longer needed.
+            shutil.rmtree(superseded)
+            sync_parent()
     print('Fixed preview helpers refreshed; the previous set is preserved; no deployment started.')
 
 
