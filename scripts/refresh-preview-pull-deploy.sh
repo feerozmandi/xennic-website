@@ -37,10 +37,14 @@ SRC="/root/xennic-preview-pull-deploy"
 # always agree on the request protocol and on the per-phase bounds. It is
 # installed as a private module, mode 0600: it is never executed directly.
 #
+# `preview-stack-guard.py` is the program that starts the live stack again
+# when the host comes back without it. It is host-side tooling and is
+# installed with the deployer, so the two are refreshed together.
+#
 # `install-preview-sftp-helper.py` is the reviewed installer of the fixed
 # preview helpers. It is fetched, not run, from this directory; the refresh
 # path of the helper installer is what actually replaces the helpers.
-FILES="preview-pull-deploy.py preview-ci-evidence.py preview-deploy-manifest.py preview-deploy-backend.py install-preview-pull-deploy.py diagnose-preview-pull-deploy.py install-preview-sftp-helper.py"
+FILES="preview-pull-deploy.py preview-ci-evidence.py preview-deploy-manifest.py preview-deploy-backend.py preview-stack-guard.py install-preview-pull-deploy.py diagnose-preview-pull-deploy.py install-preview-sftp-helper.py"
 GATEWAY_SRC="/root/xennic-preview-ci-gateway"
 GATEWAY_FILES="preview-ci-gateway.py preview-ci-gateway-ssh install-preview-ci-gateway.py"
 GATEWAY_TARGET="/usr/local/libexec/xennic-preview/ci-gateway"
@@ -56,7 +60,7 @@ for name in $FILES; do
   curl -fsSL -o "$name" "$BASE/$REF/scripts/$name"
   echo "fetched $name"
 done
-sha256sum preview-pull-deploy.py preview-ci-evidence.py preview-deploy-backend.py
+sha256sum preview-pull-deploy.py preview-ci-evidence.py preview-deploy-backend.py preview-stack-guard.py
 
 echo
 echo "refreshing the fixed preview helpers"

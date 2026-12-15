@@ -96,13 +96,65 @@ class LeftoverMessageTest(unittest.TestCase):
         self.assertIn("keeps the set from before the last one", message)
         self.assertIn("removed", message)
 
-    def test_the_refresh_refuses_with_that_message(self):
-        source = inspect.getsource(installer.refresh)
-        self.assertIn("leftover_message(NEW_DIR, REFRESH_BACKUP", source)
-
     def test_the_update_refuses_with_that_message(self):
         source = inspect.getsource(installer.upgrade)
         self.assertIn("leftover_message(NEW_DIR, BACKUP", source)
+
+
+class RepeatableRefreshTest(unittest.TestCase):
+    """The refresh has to be runnable again on a host where it ran before.
+
+    A host that refreshed once was refused the next time with "previous
+    or incomplete helper refresh exists", and the only way past it was for
+    the operator to delete the backup by hand. The backup is the guarantee
+    that the set from before the last refresh is recoverable, so it is kept
+    — but it is rotated, not a reason to stop: the set that is live now
+    becomes the backup of this refresh, and the older generation goes only
+    after the new set is in place and has been verified.
+    """
+
+    def test_the_refresh_does_not_refuse_because_a_backup_is_there(self):
+        source = inspect.getsource(installer.refresh)
+        self.assertNotIn("os.path.lexists(NEW_DIR) or os.path.lexists(REFRESH_BACKUP)", source)
+        self.assertNotIn("leftover_message(NEW_DIR, REFRESH_BACKUP", source)
+
+    def test_the_refresh_rotates_the_backup(self):
+        source = inspect.getsource(installer.refresh)
+        self.assertIn("os.rename(REFRESH_BACKUP, superseded)", source)
+        self.assertIn("os.rename(TARGET, REFRESH_BACKUP)", source)
+
+    def test_the_older_generation_goes_only_after_the_new_set_is_verified(self):
+        source = inspect.getsource(installer.refresh)
+        self.assertLess(source.index("verify_backend()"), source.rindex("shutil.rmtree(superseded)"))
+
+    def test_a_failed_swap_puts_the_backup_back(self):
+        source = inspect.getsource(installer.refresh)
+        self.assertIn("os.rename(superseded, REFRESH_BACKUP)", source)
+
+    def test_the_refresh_refuses_a_host_without_its_helpers(self):
+        # A host whose helper directory is missing was interrupted in the
+        # middle of a swap. That host needs its helpers restored, not
+        # refreshed, so the refresh stops and says so.
+        source = inspect.getsource(installer.refresh)
+        self.assertIn("not os.path.lexists(TARGET)", source)
+        self.assertIn("restore", source)
+
+    def test_the_refresh_clears_a_staging_directory_that_was_never_in_service(self):
+        source = inspect.getsource(installer.refresh)
+        self.assertIn("shutil.rmtree(NEW_DIR)", source)
+
+    def test_the_refresh_still_keeps_the_lock_and_the_reviewed_set(self):
+        source = inspect.getsource(installer.refresh)
+        self.assertIn("acquire_lock", source)
+        self.assertIn("REFRESH_MANIFEST", source)
+        self.assertIn("installed_matches(TARGET, candidate)", source)
+        self.assertIn("verify_backend()", source)
+
+    def test_the_refresh_still_starts_no_deployment(self):
+        source = inspect.getsource(installer.refresh)
+        self.assertNotIn("pull-deploy", source)
+        self.assertNotIn("systemctl", source)
+        self.assertIn("no deployment started", source)
 
 
 if __name__ == "__main__":

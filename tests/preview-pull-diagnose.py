@@ -308,13 +308,28 @@ class HostCommandTest(unittest.TestCase):
                 self.assertIn('ANOMALY', line,
                               f'the report calls the mismatch a failure here: {line.strip()}')
 
-    def test_the_report_says_what_a_second_refresh_will_refuse_with(self):
-        # The refresh keeps the previous helper set, so a second refresh is
-        # refused until that copy is removed. The operator has to be told
-        # which directory and what removing it means.
+    def test_the_report_says_the_second_refresh_is_not_refused(self):
+        # The refresh keeps the previous helper set, but it rotates it: a
+        # second refresh on the same host runs, and the operator is not sent
+        # to delete the backup by hand. The report has to say that, or the
+        # operator will do a manual rm -rf that the guarantee never needed.
         section = self.report[self.report.index('### ۶.۲'):self.report.index('### ۶.۳')]
         self.assertIn('.xennic-preview-before-refresh', section)
+        self.assertIn('.xennic-preview-before-refresh-superseded', section)
+        self.assertIn('اجرای دومِ refresh دیگر رد نمی‌شود', section)
         self.assertIn('rm -rf', section)
+        for line in section.split('\n'):
+            if 'rm -rf' in line:
+                self.assertIn('نباشد', line,
+                              f'the report still tells the operator to remove the backup by hand: {line.strip()}')
+
+    def test_the_report_says_the_refresh_keeps_its_guarantees(self):
+        # A refresh that can be repeated may not do it by giving up the
+        # guarantees: the previous set stays, the new set is proved before
+        # the older one goes, and no deployment is started.
+        section = self.report[self.report.index('### ۶.۲'):self.report.index('### ۶.۳')]
+        self.assertIn('پشتیبان', section)
+        self.assertIn('آزموده', section)
 
 
 class CandidateFileTest(unittest.TestCase):
