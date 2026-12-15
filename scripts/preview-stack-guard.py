@@ -69,8 +69,11 @@ KEEP_LOG_BYTES = 64 * 1024
 # failing for the same reason again.
 MIN_SECONDS_BETWEEN_ATTEMPTS = 900
 # The four services of the live stack, in the order they have to come up.
-SERVICES = ((COMPOSE, 'postgres'), (COMPOSE, 'app'),
-            (GATEWAY_COMPOSE, 'caddy'), (GATEWAY_COMPOSE, 'gate'))
+# The project and the service are asked of docker itself, never of Compose:
+# the Compose file needs the release image to interpolate, and a host where
+# that variable is missing would then look like a host without containers.
+SERVICES = (('xennic-preview', 'postgres'), ('xennic-preview', 'app'),
+            ('xennic-preview-gateway', 'caddy'), ('xennic-preview-gateway', 'gate'))
 # A reason that reaches a log or a chat message has to be safe to print.
 SAFE_MESSAGE = re.compile(r"[A-Za-z0-9 .,'\-]{1,200}")
 
@@ -160,9 +163,12 @@ def live_release():
     return current
 
 
-def container_id(compose, service):
+def container_id(project, service):
     """The one container of a service, whether it is running or not."""
-    code, out = run(compose + ['ps', '--all', '-q', service])
+    code, out = run([DOCKER, 'ps', '--all', '--no-trunc',
+                     '--filter', 'label=com.docker.compose.project=' + project,
+                     '--filter', 'label=com.docker.compose.service=' + service,
+                     '--format', '{{.ID}}'])
     if code != 0:
         return None
     ids = out.decode('ascii', 'replace').split()
@@ -179,8 +185,8 @@ def is_running(container):
 def stopped_services():
     """The services of the live stack that are not running."""
     stopped = []
-    for compose, service in SERVICES:
-        container = container_id(compose, service)
+    for project, service in SERVICES:
+        container = container_id(project, service)
         if container is None or not is_running(container):
             stopped.append(service)
     return stopped
@@ -214,6 +220,11 @@ def record_attempt(when):
         pass
 
 
+def image_reference(release):
+    """The image reference the journal names, the way the deployment names it."""
+    return 'ghcr.io/{0}@{1}'.format(release['repository'], release['digest'])
+
+
 def restore(release):
     """Start the stack the journal names, with the image the journal names.
 
@@ -223,10 +234,9 @@ def restore(release):
     is the one the journal names and the Compose files are the installed ones,
     so the containers that come back are the reviewed ones.
     """
-    image = 'ghcr.io/{0}@{1}'.format(release['repository'], release['digest'])
     code, _ = run(COMPOSE + ['up', '-d', '--no-build', '--force-recreate',
                              '--wait', '--wait-timeout', '300'],
-                  env=dict(SAFE_ENV, PREVIEW_IMAGE=image), timeout=900)
+                  env=dict(SAFE_ENV, PREVIEW_IMAGE=image_reference(release)), timeout=900)
     if code != 0:
         raise GuardFailed('the application and its database did not start')
     code, _ = run(GATEWAY_COMPOSE + ['up', '-d', '--no-build', '--force-recreate',
@@ -236,9 +246,16 @@ def restore(release):
         raise GuardFailed('the edge did not start')
 
 
-def verify_internal():
-    """The reviewed internal check: the database and the application answer."""
+def verify_internal(release):
+    """The reviewed internal check: the database and the application answer.
+
+    That check asks Compose about the running containers, and Compose needs
+    the release image to interpolate the file it reads. The reviewed
+    deployment path hands it that image the same way, and so does the guard:
+    without it the check would fail on a host whose stack is perfectly fine.
+    """
     health = load('preview_stack_guard_health', 'preview-internal-health.py')
+    health.ENV = dict(health.ENV, PREVIEW_IMAGE=image_reference(release))
     health.check_once()
 
 
@@ -264,7 +281,7 @@ def check_and_restore():
     stopped = stopped_services()
     if not stopped:
         try:
-            verify_internal()
+            verify_internal(release)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
             stopped = ['health']
             log('unhealthy', safe_detail(exc))
@@ -281,7 +298,7 @@ def check_and_restore():
     log('restoring', 'not running: {0}'.format(' '.join(stopped)))
     try:
         restore(release)
-        verify_internal()
+        verify_internal(release)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         detail = safe_detail(exc)
         log('failed', detail)

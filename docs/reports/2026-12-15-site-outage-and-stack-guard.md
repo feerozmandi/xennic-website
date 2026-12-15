@@ -138,7 +138,7 @@ sitemap = 200
 | `scripts/preview-stack-guard.py` | خودِ نگهبان: ژورنال را می‌خواند، چهار کانتینر را می‌پرسد، در صورت نیاز با `compose up` بالا می‌آورد، سپس **همان** بررسیِ داخلیِ بازبینی‌شده (`preview-internal-health.py`) را اجرا می‌کند |
 | `scripts/install-preview-pull-deploy.py` | نگهبان و دو واحدِ systemd را نصب می‌کند (`xennic-stack-guard.service`/`.timer`) و timer را روشن می‌کند |
 | `scripts/refresh-preview-pull-deploy.sh` | فایلِ نگهبان را هم از کامیتِ داده‌شده می‌گیرد تا با بقیهٔ ابزارِ میزبان تازه شود |
-| `tests/preview-stack-guard.py` | ۱۷ آزمون: استکِ بالا دست‌نخورده، ایمیج از ژورنال، ژورنال هرگز نوشته نمی‌شود، شکست گزارش می‌شود، restoreِ تکراری عقب می‌افتد، اپِ ناسالم هم بازگردانده می‌شود، قفلِ در جریان رعایت می‌شود، سنجشِ عمومی تصمیم نمی‌گیرد، و نصبِ نگهبان روی میزبان |
+| `tests/preview-stack-guard.py` | ۲۱ آزمون: استکِ بالا دست‌نخورده، ایمیج از ژورنال، ژورنال هرگز نوشته نمی‌شود، شکست گزارش می‌شود، restoreِ تکراری عقب می‌افتد، اپِ ناسالم هم بازگردانده می‌شود، قفلِ در جریان رعایت می‌شود، سنجشِ عمومی تصمیم نمی‌گیرد، و نصبِ نگهبان روی میزبان |
 | `.github/workflows/ci.yml` | اجرای suiteِ نگهبان در گامِ «Deployment protocol tests» |
 
 ### ۶.۳) نصبِ روی میزبان
@@ -146,17 +146,51 @@ sitemap = 200
 نگهبان مثلِ بقیهٔ ابزارِ میزبان نصب می‌شود (root-only، با سیاستِ refreshِ **تکرارپذیر** که در همین تغییر آماده شده):
 
 ```bash
-# روی میزبان، به‌عنوان root:
-cd /srv/xennic-preview && git fetch origin && git checkout <commit>   # یا هر روشِ بازبینی‌شدهٔ دیگر
-cd /home/user/xennic-website   # مسیرِ checkout روی میزبان
-sudo ./scripts/refresh-preview-pull-deploy.sh <commit>
-sudo systemctl status xennic-stack-guard.timer
+# روی میزبان، به‌عنوان root (نامِ فایل عمداً بدون پسوند است، تا متنِ
+# فرمان به‌دست لینک تبدیل نشود):
+sudo bash -c 'mkdir -p /root/xennic-refresh && cd /root/xennic-refresh && curl -fsSL -o r https://raw.githubusercontent.com/feerozmandi/xennic-website/<commit>/scripts/refresh-preview-pull-deploy.sh && bash r <commit>'
+
+# سپس:
+sudo systemctl is-active xennic-stack-guard.timer
 sudo journalctl -u xennic-stack-guard.service -n 20 --no-pager
+sudo /usr/local/libexec/xennic-preview/stack-guard
+```
+
+اگر نگهبان تازه نصب شده و پیش از آن یک تلاشِ ناموفق ثبت شده، رکوردِ تلاش (که فقط یک
+محدودیتِ نرخ است و در tmpfs می‌ماند) را پاک کنید تا تیکِ بعدی معطل نماند:
+
+```bash
+sudo rm -f /run/xennic-preview/stack-guard.json
 ```
 
 ⚠️ **لبهٔ تیزِ موجود:** مسیرِ `--refresh` **کلِ** `/usr/local/libexec/xennic-preview` را جابه‌جا می‌کند، پس deployer و نگهبان را هم با خود می‌برد. به همین دلیل همیشه `refresh-preview-pull-deploy.sh` را **کامل** اجرا کنید (این اسکریپت بعد از refresh، `install-preview-pull-deploy.py` را هم اجرا می‌کند و هر دو را دوباره می‌نویسد).
 
-### ۶.۴) چرا `restart: unless-stopped` در compose اضافه نشد
+### ۶.۴) نخستین اجرا روی میزبان: نگهبان خودش اشتباه کرد
+
+نگهبان روی میزبان نصب شد (refresh پاک شد، `stack guard installed: 51e42d83…`، `timer: active`)، اما **نخستین تیکِ آن شکست خورد**:
+
+```
+20:53:34 xennic-stack-guard.service: Deactivated successfully.
+20:58:40 stack-guard: restoring not running: postgres app
+20:58:59 stack-guard: failed health command failed
+21:03:46 stack-guard: deferred a restore was tried less than 900 seconds ago
+```
+
+**استکِ سایت در آن لحظه بالا و `healthy` بود.** نگهبان اشتباه گفت که نیست، و علت همان دامی بود که در فرمانِ دستی هم افتادیم:
+
+- نگهبان برای پرسیدن «کانتینر هست؟» از `docker compose ps` استفاده می‌کرد، و `config/preview-compose.yml` تصویرِ انتشار را با `${PREVIEW_IMAGE:?required}` **الزامی** کرده است. پس آن فرمان با خطای interpolation می‌شکست، خروجی خالی بود، و نگهبان «کانتینر نیست» می‌پندید. **نشانهٔ قطعی در همان ژورنال بود:** فقط `postgres` و `app` نام برده شدند و **دروازه و لبه نیامدند** — چون composeِ گیت‌وی تصویرِ انتشار را لازم ندارد.
+- **همان ریشه، یک‌جا دیگر:** `verify_internal()` هم `compose ps` می‌زند (بررسیِ داخلیِ بازبینی‌شده)، پس آن هم بدونِ تصویرِ انتشار شکست خورد و پیامِ `health command failed` داد.
+
+**اصلاح:**
+
+1. پرسیدنِ کانتینرها از **خودِ docker** با برچسبِ compose (`docker ps --all --filter label=com.docker.compose.project=… --filter label=com.docker.compose.service=…`) — دیگر به فایلِ compose و به متغیرهای آن نیازی نیست.
+2. بررسیِ داخلیِ بازبینی‌شده، **همان تصویری را می‌گیرد که مسیرِ استقرارِ بازبینی‌شده به آن می‌دهد** (`PREVIEW_IMAGE` از ژورنال).
+
+درسِ عمومی: **ابزاری که روی میزبان تصمیم می‌گیرد نباید برای پرسیدنِ وضعیت به همان فایلی تکیه کند که برای تغییر لازمش دارد.** پرسیدن باید از کم‌وابستگی‌ترین جا بیاید.
+
+چهار آزمونِ تازه این را نگه می‌دارند: پرسش از docker و نه از compose، دادنِ تصویرِ ژورنال به بررسیِ داخلی، درستیِ مرجعِ تصویر، و اینکه هر چهار سرویسِ استک پرسیده می‌شوند.
+
+### ۶.۵) چرا `restart: unless-stopped` در compose اضافه نشد
 
 افزودنِ سیاستِ restart به `config/preview-compose.yml` و `config/preview-gateway-compose.yml` **هشِ فایل‌های نصب‌شده را عوض می‌کند**، و فایل‌های نصب‌شده با هشِ پین‌شده سنجیده می‌شوند؛ ضمناً `require_verified_gateway` هشِ `config-hash` کانتینرِ لبه را با هشِ composeِ نصب‌شده مقایسه می‌کند. یعنی این تغییر **گذارِ دیگری روی میزبانِ در سرویس** می‌خواهد (نصبِ فایلِ تازه + بازسازیِ کانتینرها)، و اگر نیمه‌کاره انجام شود، **استقرارِ بعدی می‌شکند**. نگهبان همان مسئله را **بدونِ دست‌زدن به فایل‌های پین‌شده** حل می‌کند، پس این تغییر به‌عنوان گذارِ جداگانه و پس از اثباتِ نگهبان پیشنهاد می‌شود — نه در همین PR.
 

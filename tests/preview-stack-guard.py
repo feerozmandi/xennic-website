@@ -164,11 +164,11 @@ class GuardTest(unittest.TestCase):
 
     def test_an_ambiguous_service_is_not_treated_as_running(self):
         with mock.patch.object(guard, "run", return_value=(0, b"a" * 64 + b"\n" + b"b" * 64 + b"\n")):
-            self.assertIsNone(guard.container_id(guard.COMPOSE, "app"))
+            self.assertIsNone(guard.container_id("xennic-preview", "app"))
         with mock.patch.object(guard, "run", return_value=(0, b"")):
-            self.assertIsNone(guard.container_id(guard.COMPOSE, "app"))
+            self.assertIsNone(guard.container_id("xennic-preview", "app"))
         with mock.patch.object(guard, "run", return_value=(0, b"a" * 64 + b"\n")):
-            self.assertEqual(guard.container_id(guard.COMPOSE, "app"), "a" * 64)
+            self.assertEqual(guard.container_id("xennic-preview", "app"), "a" * 64)
 
 
 class GuardInstallTest(unittest.TestCase):
@@ -214,6 +214,52 @@ class GuardInstallTest(unittest.TestCase):
         self.assertNotIn("preview:migrate", source)
         # The journal is read, never written.
         self.assertNotIn("release-state.json", source)
+
+
+class GuardHostFactsTest(unittest.TestCase):
+    """What the guard learned from the host it was installed on.
+
+    The first version of the guard asked Compose whether a container was
+    there. The Compose file needs the release image to interpolate, so on a
+    host where that variable was missing every question came back empty, and
+    a stack that was up and healthy was reported as down. The reviewed
+    internal health check asks the same question and needs the same image.
+    Both are answered differently now, and these tests hold that.
+    """
+
+    def test_the_containers_are_asked_of_docker_and_not_of_compose(self):
+        commands = []
+        def fake_run(args, **kwargs):
+            commands.append(args)
+            return 0, b"a" * 64 + b"\n"
+        with mock.patch.object(guard, "run", side_effect=fake_run):
+            guard.container_id("xennic-preview", "app")
+        self.assertEqual(commands[0][0], "/usr/bin/docker")
+        self.assertEqual(commands[0][1], "ps")
+        self.assertIn("--all", commands[0])
+        self.assertIn("label=com.docker.compose.project=xennic-preview", commands[0])
+        self.assertIn("label=com.docker.compose.service=app", commands[0])
+        self.assertNotIn("compose", commands[0])
+
+    def test_the_health_check_is_given_the_release_image(self):
+        health = mock.Mock()
+        health.ENV = {"PATH": "/usr/bin:/bin"}
+        with mock.patch.object(guard, "load", return_value=health):
+            guard.verify_internal(RELEASE)
+        self.assertEqual(health.ENV["PREVIEW_IMAGE"],
+                         "ghcr.io/feerozmandi/xennic-website@sha256:" + "b" * 64)
+        self.assertEqual(health.ENV["PATH"], "/usr/bin:/bin")
+        health.check_once.assert_called_once()
+
+    def test_the_image_reference_is_the_one_the_deployment_names(self):
+        self.assertEqual(guard.image_reference(RELEASE),
+                         "ghcr.io/feerozmandi/xennic-website@sha256:" + "b" * 64)
+
+    def test_the_four_services_of_the_live_stack_are_asked_about(self):
+        self.assertEqual([service for _, service in guard.SERVICES],
+                         ["postgres", "app", "caddy", "gate"])
+        self.assertEqual({project for project, _ in guard.SERVICES},
+                         {"xennic-preview", "xennic-preview-gateway"})
 
 
 if __name__ == "__main__":
